@@ -22,9 +22,12 @@ const ISS_C = { '開放': '#dc2626', '處理中': '#d97706', '已結案': '#16a3
 let GEAR = [['pur', '請購'], ['rcv', '進料'], ['pick', '領料'], ['arr', '到貨'], ['ins', '安裝'], ['pwr', '送電']];
 let EV = ['rcv', 'arr'];
 const PT_F = ['st', 'stAt', 'stBy', 'stNote', 'stTs', 'ioRes', 'ioVal', 'ioBy', 'ioAt', 'ioNote', 'ioTs'];
-const APP_VER = '2026-11-20.3';   // 手機頁的版本（選單上顯示；改了程式就改這裡、sw.js 的 CACHE，並在 CHANGES 寫這版改了什麼）
+const APP_VER = '2026-12-14.1';   // 手機頁的版本（選單上顯示；改了程式就改這裡、sw.js 的 CACHE，並在 CHANGES 寫這版改了什麼）
 // 每一版改了什麼（手機頁更新後第一次打開時提示，2026-11-19 使用者要求「版本提示」）
 const CHANGES = {
+  '2026-12-14.1': ['缺失可以填負責單位（從清單選或打字）、期限、優先度（高／中／低）、改善說明', '缺失的照片分改善前、改善後：照片左下角點一下切換（缺失是開放時拍的算改善前，處理中、已結案時拍的算改善後）'],
+  '2026-11-28.2': ['修改、刪除已經匯入電腦的照片後再匯入一次，電腦上也會跟著改（拿掉的設備、改過的階段、刪掉的照片）'],
+  '2026-11-28.1': ['輸出記錄的檔名改短：「記錄4_1127_0750」（第幾次、月日、時分），雲端硬碟的清單看得完整'],
   '2026-11-20.3': ['點一下拍好的照片可以修改：改階段、加選或取消設備、刪除'],
   '2026-11-20.2': ['拍照改成 app 自己的相機畫面：按快門就存，不用再按「確定／重試」，可以一直拍，拍完按「完成」', '拍照按鈕精簡：設備、電盤只留一個「📷 拍照」（拍完一次選階段和設備），進料、到貨旁邊的 📷 拿掉'],
   '2026-11-20.1': ['上方的 📷「拍照記錄」：連拍好幾張後，一次選階段（施工狀態、請購～送電、測試、其他，可以多選）和設備（可以多台、整面盤），請購～送電的階段順便記今天'],
@@ -65,7 +68,8 @@ let rec = emptyRec();       // 手機上的記錄（改了什麼）
 let photos = [];            // [{ id, k, tid, p }]（p＝2D 的照片物件，src／th 是 data URL）
 let ix = null;              // 索引
 let curFloor = '';
-function emptyRec() { return { pts: {}, gear: {}, iss: {}, shots: {}, exported: 0, changed: 0 }; }
+// delPh：刪掉的照片 id → 刪除時間（2026-11-28，電腦匯入時把已經匯入的那張也拿掉）
+function emptyRec() { return { pts: {}, gear: {}, iss: {}, shots: {}, delPh: {}, exported: 0, changed: 0 }; }
 function buildIndex() {
   const m = (a) => new Map((a || []).map((x) => [x.id, x]));
   const P = m(pack.panels), D = m(pack.devices), M = m(pack.modules), T = m(pack.points);
@@ -115,7 +119,7 @@ function progress(kind, id) {
   return n ? sum / n : null;
 }
 const pctColor = (v) => v === null ? '#64748b' : v >= 0.999 ? '#16a34a' : v > 0 ? '#d97706' : '#64748b';
-function recCount() { return Object.keys(rec.pts).length + Object.keys(rec.gear).length + Object.keys(rec.iss).length + Object.keys(rec.shots).length + photos.length; }
+function recCount() { return Object.keys(rec.pts).length + Object.keys(rec.gear).length + Object.keys(rec.iss).length + Object.keys(rec.shots).length + Object.keys(rec.delPh || {}).length + photos.length; }
 
 // 每次修改馬上存進手機（記錄只有文字，照片另外存）：關掉頁面、切到別的 App 也不會少
 function touch() { rec.changed = Date.now(); kvPut('rec', rec).catch((e) => toast('記錄存不進手機：' + e.message, true)); renderRecBar(); drawPins(); }
@@ -186,7 +190,7 @@ async function makePhoto(file) {
   try { const h = new Uint8Array(await crypto.subtle.digest('SHA-1', await file.arrayBuffer())); hash = [...h.slice(0, 10)].map((x) => x.toString(16).padStart(2, '0')).join(''); }
   catch (_) { hash = 'f' + (file.size || 0) + '-' + (file.lastModified || 0); }
   const name = String(file.name || '').replace(/\.[^.]+$/, '') || ('現場_' + fmtTime(new Date()).replace(/\D/g, ''));
-  return { id: uid('ph'), src, th, name, tk: fmtTime(new Date(file.lastModified || Date.now())), tkSrc: 'file', up: fmtTime(new Date()), hash, sz: file.size || 0, by: '', note: '' };
+  return { id: uid('ph'), src, th, name, tk: fmtTime(new Date(file.lastModified || Date.now())), tkSrc: 'file', up: fmtTime(new Date()), hash, sz: file.size || 0, by: '', note: '', pu: Date.now() };   // pu：照片在手機上最後修改的時間（電腦匯入時判斷手機有沒有改過）
 }
 let photoTarget = null;   // { k, tid, after }
 function pickPhoto(target, camera) { photoTarget = { ...target, cam: !!camera }; (camera ? $('fileCam') : $('filePics')).click(); }
@@ -229,7 +233,7 @@ async function saveToPhone(file, T) {
 async function addPhotos(fs, T) {
   let n = 0, bad = 0;
   for (const f of fs) {
-      try { if (T.cam && saveCamOn()) saveToPhone(f, T); const p = await makePhoto(f); if (T.ev) { p.ev = T.ev; p.note = (GEAR.find((x) => x[0] === T.ev)?.[1] || '') + '留證'; } const r = { id: p.id, k: T.k, tid: T.tid, p }; await phPut(r); photos.push(r); n++; }
+      try { if (T.cam && saveCamOn()) saveToPhone(f, T); const p = await makePhoto(f); if (T.k === 'i') { const is = issues().find((x) => x.id === T.tid); p.ba = is && is.st !== '開放' ? 'a' : 'b'; } if (T.ev) { p.ev = T.ev; p.note = (GEAR.find((x) => x[0] === T.ev)?.[1] || '') + '留證'; } const r = { id: p.id, k: T.k, tid: T.tid, p }; await phPut(r); photos.push(r); n++; }
       catch (_) { bad++; }
   }
   if (n && T.ev && !gearOf(T.k, T.tid)[T.ev]) setGear(T.k, T.tid, T.ev, true);
@@ -305,11 +309,12 @@ function initCamera() {
 async function removePhoto(id) {
   const i = photos.findIndex((x) => x.id === id);
   if (i < 0) return;
+  if (photos[i].k !== '_') rec.delPh = { ...(rec.delPh || {}), [id]: Date.now() };   // 選過對象的才可能已經輸出、匯入過
   await phDel(id); photos.splice(i, 1); touch(); reopen();
 }
 function photosHtml(k, tid) {
   const ps = photosOf(k, tid);
-  return `<div class="photos">${ps.map((x) => `<div class="ph"><img src="${x.p.th}" alt=""${'pdm'.includes(x.k) ? ` data-act="phedit" data-id="${x.id}" title="點一下修改階段、設備"` : ''}>${tagTxt(x.p) ? `<span class="evtag">${esc(tagTxt(x.p))}</span>` : ''}${x.also?.length ? `<span class="evn">+${x.also.length}</span>` : ''}<button data-act="delph" data-id="${x.id}" aria-label="刪除照片">✕</button></div>`).join('')}</div>
+  return `<div class="photos">${ps.map((x) => `<div class="ph"><img src="${x.p.th}" alt=""${'pdm'.includes(x.k) ? ` data-act="phedit" data-id="${x.id}" title="點一下修改階段、設備"` : ''}>${tagTxt(x.p) ? `<span class="evtag">${esc(tagTxt(x.p))}</span>` : ''}${x.also?.length ? `<span class="evn">+${x.also.length}</span>` : ''}${k === 'i' ? `<button class="ba${x.p.ba === 'a' ? ' a' : ''}" data-act="phba" data-id="${x.id}" title="點一下切換改善前／改善後">${x.p.ba === 'a' ? '改善後' : '改善前'}</button>` : ''}<button data-act="delph" data-id="${x.id}" aria-label="刪除照片">✕</button></div>`).join('')}</div>
     <div class="row-btns">${'pdm'.includes(k) ? `<button class="sb pri" data-act="bfrom" data-k="${k}" data-tid="${esc(tid)}" title="拍完一次選階段，也可以多選其他設備">📷 拍照</button>` : `<button class="sb pri" data-act="cam" data-k="${k}" data-tid="${esc(tid)}">📷 拍照</button><button class="sb" data-act="pics" data-k="${k}" data-tid="${esc(tid)}">🖼 從相簿</button>`}</div>`;
 }
 
@@ -376,7 +381,7 @@ async function batchDone() {
   const gearT = tags.filter((f) => GEAR.some((g) => g[0] === f)), ev = tags.find((f) => EV.includes(f)), note = tags.map((f) => TAGS().find((t) => t[0] === f)?.[1]).filter(Boolean).join('・');
   busy('儲存照片…');
   try {
-    for (const x of ps) { x.k = T[0].k; x.tid = T[0].tid; x.also = T.slice(1); x.p = { ...x.p, tags, note }; if (ev) x.p.ev = ev; else delete x.p.ev; await phPut(x); }
+    for (const x of ps) { x.k = T[0].k; x.tid = T[0].tid; x.also = T.slice(1); x.p = { ...x.p, tags, note, pu: Date.now() }; if (ev) x.p.ev = ev; else delete x.p.ev; await phPut(x); }
   } finally { busy(false); }
   let nG = 0;
   for (const t of T) if (t.k !== 'p') for (const f of gearT) { const v = gearOf(t.k, t.tid); if (v[f]) continue; rec.gear[t.k + ':' + t.tid] = { ...gearPick(v), [f]: today(), pgTs: Date.now() }; nG++; }
@@ -407,7 +412,7 @@ async function editDone() {
   const T = [...B.sel].map((k) => ({ k: k[0], tid: k.slice(2) })); if (!T.length) return;
   const tags = TAGS().map((t) => t[0]).filter((f) => B.tags.has(f)), gearT = tags.filter((f) => GEAR.some((g) => g[0] === f)), ev = tags.find((f) => EV.includes(f));
   x.k = T[0].k; x.tid = T[0].tid; x.also = T.slice(1);
-  x.p = { ...x.p, tags, note: tags.map((f) => TAGS().find((t) => t[0] === f)?.[1]).filter(Boolean).join('・') }; if (ev) x.p.ev = ev; else delete x.p.ev;
+  x.p = { ...x.p, tags, note: tags.map((f) => TAGS().find((t) => t[0] === f)?.[1]).filter(Boolean).join('・'), pu: Date.now() }; if (ev) x.p.ev = ev; else delete x.p.ev;
   await phPut(x);
   let nG = 0;
   for (const t of T) if (t.k !== 'p') for (const f of gearT) { const v = gearOf(t.k, t.tid); if (v[f]) continue; rec.gear[t.k + ':' + t.tid] = { ...gearPick(v), [f]: today(), pgTs: Date.now() }; nG++; }
@@ -705,6 +710,9 @@ function ptEditor(t) {
   </div>`;
 }
 // 物件上的缺失（電盤含盤內設備、模組的）
+// 優先度（2026-12-14，同 2D：高＝紅、中、低＝灰）；負責單位清單＝現場包的 owners＋缺失上有的
+const ISS_PRI = [['高', '#dc2626'], ['中', '#2563eb'], ['低', '#64748b']];
+function issOwners() { const out = [...(pack.owners || [])]; for (const x of issues()) { const v = String(x.owner || '').trim(); if (v && !out.includes(v)) out.push(v); } return out; }
 function issuesOf(kind, id) {
   return issues().filter((x) => !x.del && (kind === 'p' ? x.panelId === id : kind === 'd' ? x.devId === id : x.modId === id));
 }
@@ -717,7 +725,7 @@ function issueFields(kind, id) {
 }
 const issObjName = (x) => x.devId ? '設備 ' + (ix.D.get(x.devId)?.name || '') : x.modId ? '設備 ' + modName(x.modId) : '';
 function issRow(x) {
-  return `<div class="it"><div class="main" data-act="iss" data-id="${esc(x.id)}"><b>${esc(x.no)} ${esc(x.title || '（未填標題）')}</b><small>${esc([x.at, issObjName(x)].filter(Boolean).join('・'))}${x.isNew ? '・手機新增' : rec.iss[x.id] ? '・手機改過' : ''}</small></div><span class="st" style="--sc:${ISS_C[x.st] || '#64748b'}">${esc(x.st)}</span><span class="go">›</span></div>`;
+  return `<div class="it"><div class="main" data-act="iss" data-id="${esc(x.id)}"><b>${esc(x.no)} ${esc(x.title || '（未填標題）')}</b><small>${esc([x.at, issObjName(x), x.owner, x.due ? '期限 ' + x.due : ''].filter(Boolean).join('・'))}${x.due && x.st !== '已結案' && x.due < today() ? '・<b class="late">逾期</b>' : ''}${x.isNew ? '・手機新增' : rec.iss[x.id] ? '・手機改過' : ''}</small></div><span class="st" style="--sc:${ISS_C[x.st] || '#64748b'}">${esc(x.st)}</span><span class="go">›</span></div>`;
 }
 function issueSheet(id) {
   const x = issues().find((q) => q.id === id);
@@ -728,6 +736,10 @@ function issueSheet(id) {
   const h = `<div class="note">狀態</div><div class="seg">${(pack.ists?.length ? pack.ists : Object.keys(ISS_C)).map((s) => `<button data-act="ist" data-v="${esc(s)}" class="${x.st === s ? 'on' : ''}" style="--sc:${ISS_C[s] || '#2563eb'}">${esc(s)}</button>`).join('')}</div>
     <label class="fld"><span>標題</span><input data-act="if" data-f="title" value="${esc(x.title || '')}" placeholder="例如：線槽未固定"></label>
     <label class="fld"><span>說明</span><textarea data-act="if" data-f="note" placeholder="位置、狀況、要怎麼處理">${esc(x.note || '')}</textarea></label>
+    <div class="note">優先度</div><div class="seg">${ISS_PRI.map(([v, c]) => `<button data-act="ipri" data-v="${v}" class="${(x.pri || '中') === v ? 'on' : ''}" style="--sc:${c}">${v}</button>`).join('')}</div>
+    <div class="fld2"><label class="fld"><span>負責單位</span><input data-act="if" data-f="owner" list="issOwnDl" value="${esc(x.owner || '')}" placeholder="例如：○○工程行"></label><label class="fld"><span>期限${x.due && x.st !== '已結案' && x.due < today() ? '<b class="late">已逾期</b>' : ''}</span><input type="date" data-act="if" data-f="due" value="${esc(x.due || '')}"></label></div>
+    <datalist id="issOwnDl">${issOwners().map((v) => `<option value="${esc(v)}"></option>`).join('')}</datalist>
+    <label class="fld"><span>改善說明</span><textarea data-act="if" data-f="fix" placeholder="廠商怎麼改的">${esc(x.fix || '')}</textarea></label>
     <div class="row-btns">${pan && !stack.some((q) => q.type === 'item' && q.id === pan.id) ? `<button class="sb" data-act="item" data-kind="p" data-id="${esc(pan.id)}">看電盤 ${esc(pan.code || pan.name)}</button>` : ''}${objBtn && !stack.some((q) => q.type === 'item' && q.id === objBtn[1]) ? `<button class="sb" data-act="item" data-kind="${objBtn[0]}" data-id="${esc(objBtn[1])}">${esc(objBtn[2])}</button>` : ''}</div>
     <div class="sec">照片（這次新增）${x.nph ? '<span class="muted">電腦上另有 ' + x.nph + ' 張</span>' : ''}</div>${photosHtml('i', id)}
     ${x.isNew ? '<div class="row-btns"><button class="sb bad" data-act="deliss">刪除這筆缺失</button></div>' : ''}`;
@@ -770,6 +782,8 @@ function onSheetClick(e) {
   else if (a === 'pio') { setPts([id], { ioRes: b.dataset.v === '-' ? '' : b.dataset.v }); reopen(); }
   else if (a === 'newiss') { const it = newIssue(issueFields(cur.kind, cur.id)); openIssue(it.id, true); }
   else if (a === 'ist') { setIssue(cur.id, { st: b.dataset.v }); reopen(); }
+  else if (a === 'ipri') { setIssue(cur.id, { pri: b.dataset.v }); reopen(); }
+  else if (a === 'phba') { const x = photos.find((q) => q.id === id); if (x) { x.p = { ...x.p, ba: x.p.ba === 'a' ? 'b' : 'a', pu: Date.now() }; phPut(x).then(reopen); } }
   else if (a === 'evcam') pickPhoto({ k: b.dataset.kind, tid: id, ev: b.dataset.f, after: reopen }, true);
   else if (a === 'cam') openCamera({ k: b.dataset.k, tid: b.dataset.tid, after: reopen });
   else if (a === 'pics') pickPhoto({ k: b.dataset.k, tid: b.dataset.tid, after: reopen }, false);
@@ -856,11 +870,12 @@ function recFile(seq) {
   const gear = (k) => Object.entries(rec.gear).filter(([key]) => key[0] === k).map(([key, v]) => ({ id: key.slice(2), ...v }));
   const iss = Object.entries(rec.iss).map(([id, v]) => {
     if (v.isNew) return { ...v, id };
-    return { id, ...(v.st !== undefined ? { st: v.st } : {}), ...(v.title !== undefined ? { title: v.title } : {}), ...(v.note !== undefined ? { note: v.note } : {}), upd: v.upd };
+    return { id, ...(v.st !== undefined ? { st: v.st } : {}), ...(v.title !== undefined ? { title: v.title } : {}), ...(v.note !== undefined ? { note: v.note } : {}), ...Object.fromEntries(['owner', 'due', 'pri', 'fix'].filter((f) => v[f] !== undefined).map((f) => [f, v[f]])), upd: v.upd };
   });
   const sh = Object.values(rec.shots).map((s) => ({ id: s.id, no: s.no, title: s.title, floorId: s.floorId, x: s.x, y: s.y, at: s.at }));
   return { type: 'pp-field-rec', v: 1, code: pack.code || '', name: pack.name || '', at: new Date().toISOString(), pack: pack.id || '', rid: phoneId(), seq: seq ?? nextSeq(), app: APP_VER,
-    points: pts, devices: gear('d'), modules: gear('m'), issues: iss, shots: sh, photos: photos.filter((x) => x.k !== '_').map((x) => ({ k: x.k, id: x.tid, p: x.p, ...(x.also?.length ? { also: x.also.map((t) => ({ k: t.k, id: t.tid })) } : {}) })) };
+    points: pts, devices: gear('d'), modules: gear('m'), issues: iss, shots: sh, photos: photos.filter((x) => x.k !== '_').map((x) => ({ k: x.k, id: x.tid, p: x.p, ...(x.also?.length ? { also: x.also.map((t) => ({ k: t.k, id: t.tid })) } : {}) })),
+    ...(Object.keys(rec.delPh || {}).length ? { delPh: Object.entries(rec.delPh).map(([id, t]) => ({ id, t })) } : {}) };
 }
 async function exportRec() {
   if (!pack) return;
@@ -868,8 +883,9 @@ async function exportRec() {
   if (!n) { toast('還沒有任何記錄'); return; }
   if (pending().length) toast('還有 ' + pending().length + ' 張照片沒選階段和設備，這次不會輸出（上方 📷 繼續）', true);
   busy('製作記錄檔…');
-  const d = new Date(), stamp = today().replace(/-/g, '') + p2(d.getHours()) + p2(d.getMinutes());
-  const seq = nextSeq(), name = (pack.code || pack.name || 'project') + '_現場記錄_第' + seq + '次_' + stamp + '.json';
+  // 檔名要短（2026-11-28 使用者回報雲端硬碟的清單只看得到前面十幾個字）：「記錄<第幾次>_月日_時分」，專案名稱在記錄內容裡
+  const d = new Date(), stamp = today().replace(/-/g, '').slice(4) + '_' + p2(d.getHours()) + p2(d.getMinutes());
+  const seq = nextSeq(), name = '記錄' + seq + '_' + stamp + '.json';
   const txt = JSON.stringify(recFile(seq)), file = new File([txt], name, { type: 'application/json' });
   // Android Chrome 的分享只接受圖片、PDF、純文字等，.json 會「Permission denied」：分享時改成 .txt（內容一樣是 JSON，2D 的匯入接受 .txt）
   const sfile = new File([txt], name.replace(/\.json$/, '.txt'), { type: 'text/plain' });

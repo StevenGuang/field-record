@@ -154,3 +154,9 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .bigph { margin: 4px 0; border-radius: 10px; overflow: hidden; background: #000; text-align: center; }
 .bigph img { max-width: 100%; max-height: 38vh; display: inline-block; vertical-align: middle; }
 .photos .ph img[data-act] { cursor: pointer; }
+
+/* 缺失：改善前／後、期限逾期、兩欄（2026-12-14） */
+.photos .ph button.ba { left: 2px; bottom: 2px; right: auto; top: auto; width: auto; height: 22px; padding: 0 6px; border-radius: 5px; background: #b45309; font-size: 11px; font-weight: 700; }
+.photos .ph button.ba.a { background: #16a34a; }
+.fld2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.late { margin-left: 6px; color: #dc2626; font-weight: 700; }
