@@ -22,9 +22,10 @@ const ISS_C = { '開放': '#dc2626', '處理中': '#d97706', '已結案': '#16a3
 let GEAR = [['pur', '請購'], ['rcv', '進料'], ['pick', '領料'], ['arr', '到貨'], ['ins', '安裝'], ['pwr', '送電']];
 let EV = ['rcv', 'arr'];
 const PT_F = ['st', 'stAt', 'stBy', 'stNote', 'stTs', 'ioRes', 'ioVal', 'ioBy', 'ioAt', 'ioNote', 'ioTs'];
-const APP_VER = '2026-12-14.1';   // 手機頁的版本（選單上顯示；改了程式就改這裡、sw.js 的 CACHE，並在 CHANGES 寫這版改了什麼）
+const APP_VER = '2026-12-23.1';   // 手機頁的版本（選單上顯示；改了程式就改這裡、sw.js 的 CACHE，並在 CHANGES 寫這版改了什麼）
 // 每一版改了什麼（手機頁更新後第一次打開時提示，2026-11-19 使用者要求「版本提示」）
 const CHANGES = {
+  '2026-12-23.1': ['掃 QR Code 找設備：搜尋頁可以拍攝或選擇 QR 圖片，標籤在設備、電盤的「位置 QR Code」下載', '設備、電盤可以記「現場查驗」和「施工自主檢查」', '「測試與複測」：填實測值，不符合會自動開缺失，改善後從原本那筆按「複測」', '以上要從電腦重新匯出現場包才會出現；舊的現場包照樣可以記進度、拍照、開缺失'],
   '2026-12-14.1': ['缺失可以填負責單位（從清單選或打字）、期限、優先度（高／中／低）、改善說明', '缺失的照片分改善前、改善後：照片左下角點一下切換（缺失是開放時拍的算改善前，處理中、已結案時拍的算改善後）'],
   '2026-11-28.2': ['修改、刪除已經匯入電腦的照片後再匯入一次，電腦上也會跟著改（拿掉的設備、改過的階段、刪掉的照片）'],
   '2026-11-28.1': ['輸出記錄的檔名改短：「記錄4_1127_0750」（第幾次、月日、時分），雲端硬碟的清單看得完整'],
@@ -119,7 +120,7 @@ function progress(kind, id) {
   return n ? sum / n : null;
 }
 const pctColor = (v) => v === null ? '#64748b' : v >= 0.999 ? '#16a34a' : v > 0 ? '#d97706' : '#64748b';
-function recCount() { return Object.keys(rec.pts).length + Object.keys(rec.gear).length + Object.keys(rec.iss).length + Object.keys(rec.shots).length + Object.keys(rec.delPh || {}).length + photos.length; }
+function recCount() { return (rec.inspections || []).length + Object.keys(rec.pts).length + Object.keys(rec.gear).length + Object.keys(rec.iss).length + Object.keys(rec.shots).length + Object.keys(rec.delPh || {}).length + photos.length; }
 
 // 每次修改馬上存進手機（記錄只有文字，照片另外存）：關掉頁面、切到別的 App 也不會少
 function touch() { rec.changed = Date.now(); kvPut('rec', rec).catch((e) => toast('記錄存不進手機：' + e.message, true)); renderRecBar(); drawPins(); }
@@ -633,6 +634,89 @@ function openItem(kind, id, push = false) { chk.clear(); open.clear(); openSheet
 function openIssue(id, push = false) { openSheet({ type: 'iss', id }, push); }
 function openShot(id, push = false) { openSheet({ type: 'shot', id }, push); }
 const KIND = { p: '電盤', d: '設備', m: '設備' };   // m＝有通道的設備（2D 內部的模組；2026-11-19 設備、模組合併）
+const inspectionLists = {
+  設備查驗:['型號與核定型錄一致','位置及固定方式符合圖說','編號與接線標示一致'],
+  電盤查驗:['盤號與位置符合圖說','盤內器件符合核定清單','端子與線號標示清楚'],
+  施工自主檢查:['施工範圍符合最新版圖說','固定及收邊已檢查','現場整理及照片留存完成']
+};
+function inspectionHistory(o) {
+  const rows = new Map();
+  for (const r of [...(pack.inspections || []), ...(rec.inspections || [])])
+    if (r.designUid === o.designUid) rows.set(r.id, r);
+  return [...rows.values()].sort((a,b)=>b.at.localeCompare(a.at));
+}
+function inspectItem(kind,id,type,prior) {
+  const o=itemOf(kind,id), source=pack, test=!!o?.testPlan?.[type];
+  const questions=prior?prior.checks.map(c=>c.label):test?o.testPlan[type]:inspectionLists[type];
+  const issue=prior&&issues().find(x=>x.id===prior.issueId&&!x.del);
+  if(prior&&(!issue?.fix?.trim()||!issue.owner?.trim()))return toast('請先在關聯缺失填寫負責單位與改善說明，再進行複測。',true);
+  if (!o?.designUid || !questions) return;
+  const d=document.createElement('dialog');
+  d.style.cssText='width:min(92vw,420px);max-height:85vh;border:0;border-radius:14px;overflow:auto;box-sizing:border-box';
+  d.innerHTML=`<form><h3>${esc(type)} · ${esc(o.code || o.name)}</h3>
+    <p>${test?esc(prior?.source||o.testPlan.source)+' · 測試表 v1，依核定程序填入實測值或觀察結果。':'通用範本 v1，請依本案核定圖說逐項核對。'}資料不足請保留待確認。</p>
+    ${issue?'<p>複測 '+esc(issue.no)+' ／ '+esc(issue.fix)+'</p>':''}
+    <label>查驗人員<input name="by" required maxlength="60" class="search"></label>
+    ${questions.map(q=>`<label style="display:block;margin:14px 0">${esc(q)}<select style="display:block;padding:8px;width:100%;font-size:16px"><option>待確認</option><option>符合</option><option>不符合</option><option>不適用</option></select></label>`).join('')}
+    <label>依據或說明（不符合、不適用必填）<textarea class="search" maxlength="500"></textarea></label>
+    <p role="alert"></p><button class="sb pri">新增紀錄</button> <button type="button" class="sb">取消</button></form>`;
+  document.body.append(d);
+  if(test){
+    if(type==='系統連動測試'){
+      const l=document.createElement('label'),n=document.createElement('input');
+      l.textContent='核定連動條件與預期結果（判定時必填）';
+      n.className='search';n.name='criteria';n.maxLength=500;n.value=prior?.criteria||'';
+      n.placeholder='觸發條件、受控設備、預期動作與依據';
+      l.append(n);d.querySelector('input[name=by]').parentElement.after(l);
+    }
+    for(const select of d.querySelectorAll('select')){
+      const actual=document.createElement('input');
+      actual.className='search';actual.placeholder='實測值、單位或觀察結果';actual.maxLength=240;
+      actual.dataset.actual='';select.after(actual);
+    }
+  }
+  d.onclose=()=>d.remove();
+  d.querySelector('[type=button]').onclick=()=>d.close();
+  d.querySelector('form').onsubmit=e=>{
+    e.preventDefault();
+    if (source!==pack) return d.close();
+    const by=d.querySelector('input').value.trim(),note=d.querySelector('textarea').value.trim();
+    const checks=Array.from(d.querySelectorAll('select'),(s,i)=>({label:questions[i],value:s.value,...(test?{actual:s.nextElementSibling.value.trim()}:{})}));
+    const criteria=d.querySelector('[name=criteria]')?.value.trim();
+    if(type==='系統連動測試'&&!criteria&&checks.some(c=>['符合','不符合'].includes(c.value))){
+      d.querySelector('[role=alert]').textContent='請先填寫核定連動條件與預期結果。未確認時請保留待確認。';return;
+    }
+    if(test&&checks.some(c=>['符合','不符合'].includes(c.value)&&!c.actual)){
+      d.querySelector('[role=alert]').textContent='判定符合或不符合時，請填寫實測值或觀察結果。';return;
+    }
+    if (!by || (!note && checks.some(c=>['不符合','不適用'].includes(c.value)))) {
+      d.querySelector('[role=alert]').textContent='請填查驗人員，並說明不符合或不適用的原因。';return;
+    }
+    const failed=checks.filter(c=>c.value==='不符合');
+    const row={id:crypto.randomUUID?.() || uid('insp')+uid('r'),designUid:o.designUid,
+      type,version:1,at:new Date().toISOString(),by,note,checks};
+    if(test){
+      row.source=prior?.source||o.testPlan.source;
+      if(criteria)row.criteria=criteria;
+      if(type==='系統連動測試')row.links=(prior?prior.links:o.testPlan.links)||[];
+      if(prior){row.parent=prior.id;row.issueId=issue.id;row.fix=issue.fix;}
+      if(failed.length&&!prior){
+        const nc=newIssue({...issueFields(kind,id),title:type+'未通過 · '+(o.code||o.name||id),
+          note:[note,...failed.map(c=>c.label+' ／ '+c.actual)].join('\n')});
+        row.issueId=nc.id;
+      }
+    }
+    (rec.inspections ||= []).push(row);
+    touch();d.close();render();
+    if(test&&failed.length){
+      if(prior)setIssue(row.issueId,{st:'處理中'});
+      openIssue(row.issueId,true);toast('請指定負責單位、改善期限及補上照片。');return;
+    }
+    if(test&&prior){toast('複測結果已保存，請核對後再決定缺失是否結案。');return;}
+    toast(checks.some(c=>c.value==='不符合')?'已記錄，請從本頁新增缺失並追蹤改善。':'已記錄，請記得輸出手機記錄。');
+  };
+  d.showModal();
+}
 function itemSheet(kind, id) {
   const o = itemOf(kind, id);
   if (!o) return ['找不到', '<p class="muted">這個物件不在現場包裡。</p>'];
@@ -641,6 +725,22 @@ function itemSheet(kind, id) {
   const sub = [kind === 'd' || kind === 'm' ? o.type : '', pan && kind !== 'p' ? '電盤 ' + (pan.code || pan.name) : '', v === null ? '' : '完成度 ' + Math.round(v * 100) + '%'].filter(Boolean).join('　');
   const title = `<span class="kind">${KIND[kind]}</span>${esc(name)}<small>${esc(sub)}</small>`;
   let h = '';
+  h += fieldLabel(o);
+  if (o.designUid) {
+    h += '<div class="sec">現場查驗</div><div class="row-btns">' + [kind==='p'?'電盤查驗':'設備查驗','施工自主檢查'].map(t=>
+      `<button class="sb" data-act="inspect" data-type="${t}">${t}</button>`).join('') + '</div>';
+    if(o.testPlan)h+='<div class="sec">測試與複測</div><p class="note">'+esc(o.testPlan.source)+'</p><div class="row-btns">'+
+      ['設備測試','功能測試','系統連動測試'].map(t=>'<button class="sb" data-act="inspect" data-type="'+t+'">'+t+'</button>').join('')+'</div>';
+    for (const r of inspectionHistory(o)) {
+      const states=r.checks.map(c=>c.value);
+      const status=states.includes('不符合')?'不符合':states.includes('待確認')?'待確認':states.includes('符合')?'符合':'不適用';
+      h+=`<details><summary>${esc(r.type)} · ${status} · ${esc(r.by)} · ${esc(new Date(r.at).toLocaleString())}</summary>
+        ${r.parent?'複測 ／ '+esc(r.fix)+'<br>':''}${esc(r.source||'')}<br>
+        ${r.criteria?'預期 ／ '+esc(r.criteria)+'<br>':''}
+        ${r.checks.map(c=>esc(c.label)+' ／ '+esc(c.value)+' '+esc(c.actual||'')).join('<br>')}<p>${esc(r.note)}</p>
+        ${r.issueId?'<button class="sb" data-act="iss" data-id="'+esc(r.issueId)+'">關聯缺失</button><button class="sb" data-act="retest" data-id="'+esc(r.id)+'">複測</button>':''}</details>`;
+    }
+  }
   if (kind !== 'p') h += `<div class="sec">到貨／安裝／送電</div>${gearHtml(kind, id)}`;
   if (kind === 'p') {
     const kids = ix.inPanel.get(id) || [];
@@ -788,8 +888,16 @@ function onSheetClick(e) {
   else if (a === 'cam') openCamera({ k: b.dataset.k, tid: b.dataset.tid, after: reopen });
   else if (a === 'pics') pickPhoto({ k: b.dataset.k, tid: b.dataset.tid, after: reopen }, false);
   else if (a === 'delph') { const x = photos.find((q) => q.id === id), n = x?.also?.length || 0; if (confirm(n ? '這張照片也掛在另外 ' + n + ' 個對象，一起刪除？' : '刪除這張照片？')) removePhoto(id); }
-  else if (a === 'deliss') { if (!confirm('刪除這筆手機新增的缺失？')) return; delete rec.iss[cur.id]; dropPhotos('i', cur.id); touch(); back(); }
+  else if (a === 'deliss') {
+    if(rec.inspections?.some(r=>r.issueId===cur.id))return toast('此缺失有測試紀錄，請保留並填寫改善說明。',true);
+    if (!confirm('刪除這筆手機新增的缺失？')) return; delete rec.iss[cur.id]; dropPhotos('i', cur.id); touch(); back();
+  }
   else if (a === 'delshot') { if (!confirm('刪除這個拍攝點和它的照片？')) return; delete rec.shots[cur.id]; dropPhotos('s', cur.id); touch(); back(); }
+  else if (a === 'inspect') inspectItem(cur.kind,cur.id,b.dataset.type);
+  else if (a === 'retest') {
+    const r=inspectionHistory(itemOf(cur.kind,cur.id)).find(x=>x.id===id);
+    if(r)inspectItem(cur.kind,cur.id,r.type,r);
+  }
   else if (a === 'goto') { const [k, gid] = [b.dataset.k, id]; goTo(k, gid); }
 }
 async function dropPhotos(k, tid) { const del = new Set(photosOf(k, tid).map((x) => x.id)); for (const id of del) await phDel(id); photos = photos.filter((x) => !del.has(x.id)); }
@@ -823,7 +931,9 @@ function openSearch() {
       for (const m of pack.modules) if (`${m.code} ${m.name}`.toLowerCase().includes(q)) hit.push(['m', m.id, `${m.code} ${m.name}`, '設備・' + fl(m.floorId)]);
       for (const x of issues()) if (!x.del && `${x.no} ${x.title}`.toLowerCase().includes(q)) hit.push(['i', x.id, `${x.no} ${x.title}`, '缺失・' + fl(x.floorId)]);
     }
-    return ['搜尋', `<input class="search" id="searchIn" type="search" placeholder="盤號、設備名稱、編號、缺失" value="${esc(searchQ)}" autocomplete="off">
+    return ['搜尋', `<div class="row-btns"><label class="sb pri">拍攝 QR Code<input hidden type="file" accept="image/*" capture="environment" data-field-qr></label>
+      <label class="sb">選擇 QR 圖片<input hidden type="file" accept="image/*" data-field-qr></label></div>
+      <input class="search" id="searchIn" type="search" placeholder="盤號、設備名稱、編號、缺失" value="${esc(searchQ)}" autocomplete="off">
       ${q ? (hit.length ? `<div class="list">${hit.slice(0, 80).map(([k, id, n, s]) => `<div class="it"><div class="main" data-act="goto" data-k="${k}" data-id="${esc(id)}"><b>${esc(n)}</b><small>${esc(s)}</small></div><span class="go">›</span></div>`).join('')}</div>${hit.length > 80 ? '<p class="note">只列前 80 筆</p>' : ''}` : '<p class="muted">找不到</p>') : '<p class="muted">輸入要找的文字</p>'}`];
   } });
   const inp = $('searchIn'); inp?.focus();
@@ -848,12 +958,16 @@ async function importPack(file) {
   if (d?.type !== 'pp-field-pack') { toast('這不是現場包：請選電腦 2D「📱 匯出手機現場包」存的檔', true); return; }
   const n = recCount();
   if (n && pack) {
-    const same = (pack.code || pack.name) === (d.code || d.name);
+    const projectOf = p => /^v4:([^:]+):/.exec(p.id || '')?.[1];
+    const same = projectOf(pack) && projectOf(d)
+      ? projectOf(pack) === projectOf(d)
+      : (pack.code || pack.name) === (d.code || d.name);
     const msg = same ? `手機上還有 ${n} 項記錄。\n\n已經輸出並在電腦匯入過了嗎？\n「確定」＝清除這些記錄\n「取消」＝保留（疊在新的現場包上，之後照樣可以輸出）`
       : `手機上還有「${pack.name || pack.code}」的 ${n} 項記錄，新的現場包是另一個專案「${d.name || d.code}」。\n\n「確定」＝清除舊專案的記錄並匯入\n「取消」＝不匯入（先輸出記錄）`;
     const clear = confirm(msg);
     if (!same && !clear) return;
     if (clear) { rec = emptyRec(); photos = []; await phClear(); }
+    else rec.base = fieldBaseline();
   }
   busy('儲存到手機…');
   try { await kvPut('pack', d); await kvPut('rec', rec); navigator.storage?.persist?.(); }
@@ -865,7 +979,19 @@ async function importPack(file) {
 // 這支手機的代號、第幾次輸出（localStorage；清掉也只是編號重來）
 function phoneId() { let r = ''; try { r = localStorage.getItem('pp-field-rid') || ''; if (!r) { r = uid('ph'); localStorage.setItem('pp-field-rid', r); } } catch (_) { r = 'ph-unknown'; } return r; }
 function nextSeq() { try { return (+localStorage.getItem('pp-field-seq') || 0) + 1; } catch (_) { return 1; } }
+function fieldBaseline() {
+  const base={...rec.base};
+  for(const [prefix,list,field] of [['st',pack.points,'stTs'],['io',pack.points,'ioTs'],['g:devices',pack.devices,'pgTs'],['g:modules',pack.modules,'pgTs'],['iss',pack.issues,'upd']]){
+    for(const row of list||[]){
+      const key=prefix+':'+row.id;
+      const changed=prefix==='iss'?rec.iss[row.id]:prefix.startsWith('g:')?rec.gear[prefix[2]+':'+row.id]:rec.pts[row.id]?.[field];
+      if(changed)base[key]??=Number(row[field]||0);
+    }
+  }
+  return base;
+}
 function recFile(seq) {
+  const base=fieldBaseline();
   const pts = Object.entries(rec.pts).map(([id, v]) => ({ id, ...v }));
   const gear = (k) => Object.entries(rec.gear).filter(([key]) => key[0] === k).map(([key, v]) => ({ id: key.slice(2), ...v }));
   const iss = Object.entries(rec.iss).map(([id, v]) => {
@@ -874,6 +1000,7 @@ function recFile(seq) {
   });
   const sh = Object.values(rec.shots).map((s) => ({ id: s.id, no: s.no, title: s.title, floorId: s.floorId, x: s.x, y: s.y, at: s.at }));
   return { type: 'pp-field-rec', v: 1, code: pack.code || '', name: pack.name || '', at: new Date().toISOString(), pack: pack.id || '', rid: phoneId(), seq: seq ?? nextSeq(), app: APP_VER,
+    base, inspections: rec.inspections || [],
     points: pts, devices: gear('d'), modules: gear('m'), issues: iss, shots: sh, photos: photos.filter((x) => x.k !== '_').map((x) => ({ k: x.k, id: x.tid, p: x.p, ...(x.also?.length ? { also: x.also.map((t) => ({ k: t.k, id: t.tid })) } : {}) })),
     ...(Object.keys(rec.delPh || {}).length ? { delPh: Object.entries(rec.delPh).map(([id, t]) => ({ id, t })) } : {}) };
 }
@@ -983,13 +1110,17 @@ async function boot() {
 }
 // 手機頁換新版後第一次打開：提示這一版改了什麼（第一次安裝不提示）
 function showWhatsNew() {
-  let last = ''; try { last = localStorage.getItem('pp-field-ver') || ''; localStorage.setItem('pp-field-ver', APP_VER); } catch (_) { return; }
-  if (!last || last === APP_VER) return;
+  let last = '';
+  // 按「知道了」才記成看過（2026-12-23）：換新版時 Service Worker 會讓頁面自動重新整理一次，一顯示就記的話提示閃一下就不見
+  const seen = () => { try { localStorage.setItem('pp-field-ver', APP_VER); } catch (_) { /* 不能存就下次再提示 */ } };
+  try { last = localStorage.getItem('pp-field-ver') || ''; } catch (_) { return; }
+  if (!last) { seen(); return; }
+  if (last === APP_VER) return;
   const vs = Object.keys(CHANGES).filter((v) => v > last).sort().reverse();
   const items = vs.flatMap((v) => CHANGES[v]);
   const el = document.createElement('div'); el.className = 'whatsnew';
   el.innerHTML = `<div class="wn-box"><b>已更新到版本 ${esc(APP_VER)}</b>${items.length ? `<ul>${items.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}<button class="sb pri">知道了</button></div>`;
-  el.querySelector('button').onclick = () => el.remove();
+  el.querySelector('button').onclick = () => { seen(); el.remove(); };
   document.body.appendChild(el);
 }
 window.fieldApp = { get pack() { return pack; }, get rec() { return rec; }, get photos() { return photos; }, recFile, importPack, setFloor, openKey, goTo, setPts, setGear, openBatch, openCamera, shoot, closeCamera, openPhotoEdit, get camS() { return camS; }, get bt() { return bt; } };   // 測試用

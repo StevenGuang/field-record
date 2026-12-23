@@ -26,7 +26,7 @@
   <div id="layer"><img id="plan" alt=""><div id="pins"></div></div>
   <div id="empty" class="empty" hidden>
     <b>還沒有現場包</b>
-    <p>在電腦的 2D 工具「施工進度」頁按「📱 匯出手機現場包」，存到 Google 雲端硬碟，再在這裡選那個檔。</p>
+    <p>在電腦工具的「專案流程」按「匯出手機現場包」，存到 Google 雲端硬碟，再在這裡選那個檔。</p>
     <button class="sb pri" data-act="import">匯入現場包</button>
   </div>
   <div id="hint" class="hint">點圖釘記錄；長按空白處新增缺失或拍攝點；兩指縮放</div>
@@ -52,6 +52,9 @@
 <input type="file" id="fileCam" accept="image/*" capture="environment" hidden>
 <input type="file" id="filePics" accept="image/*" multiple hidden>
 
+<script src="qrcode.js"></script>
+<script src="jsQR.js"></script>
+<script src="field-qr.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
